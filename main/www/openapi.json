@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Enviro8 API",
-    "version": "1.2.7",
+    "version": "1.2.8",
     "description": "API REST JSON de la passerelle Enviro8 (XIAO ESP32-C6).\n\n**Unités**\n- Température et offsets : °C\n- Humidité et offsets : %RH\n- `lastReadMs` : millisecondes monotones depuis le démarrage\n\n**Canaux**\nCH1–CH8 correspondent aux ports 0–7 du TCA9548A.\n\n**Réseau**\nLe mot de passe Wi-Fi est en écriture seule : il n’est jamais renvoyé. Un changement réseau est enregistré tout de suite mais s’applique après reboot.\n\n**Utilisation**\nLes lectures sont mises en cache par la tâche de polling (~1 s). Température et humidité (brutes et corrigées) sont une moyenne glissante sur 10 s, remise à zéro après une erreur ou une redétection. `GET` ne déclenche pas une mesure I²C. `POST /api/v1/sensors/detect` force une redétection au cycle suivant.\n\n**Connexions**\nL’appareil accepte 8 connexions HTTP au total ; au-delà, il ferme celle dont la dernière requête est la plus ancienne. Chaque appareil client (adresse IP) garde jusqu’à 2 connexions réutilisables (keep-alive). Sur une 3e connexion ou plus, une réponse JSON ferme la connexion (`Connection: close`) ; les pages HTML et les réponses d’erreur ne sont pas concernées."
   },
   "servers": [
@@ -79,7 +79,7 @@
       "post": {
         "tags": ["Sensors"],
         "summary": "Relancer la détection",
-        "description": "Demande une détection (SHT3x, puis SHT4x, puis SHT2x) au prochain cycle de polling. Pas de corps.",
+        "description": "Demande une détection (SHT4x, puis SHT3x, puis SHT2x) au prochain cycle de polling. Pas de corps.",
         "operationId": "detectSensors",
         "responses": {
           "200": {
