@@ -25,6 +25,16 @@
 #define SHT_ADDR_B         0x45
 #define SHT2X_ADDR         0x40
 
+/*
+ * Ticks for a wait of at least ms. A delay of n ticks ends at the n-th tick
+ * interrupt, so it lasts between n-1 and n tick periods: round up, add one.
+ */
+#define WAIT_MIN_TICKS(ms) ((TickType_t)((((ms) + portTICK_PERIOD_MS - 1) / portTICK_PERIOD_MS) + 1))
+
+#if CONFIG_FREERTOS_HZ != 1000
+#warning "CONFIG_FREERTOS_HZ is not 1000: delete sdkconfig so sdkconfig.defaults is reapplied"
+#endif
+
 static const char *TAG = "sensors";
 
 static i2c_master_bus_handle_t s_bus;
@@ -143,7 +153,7 @@ static void mux_reselect(void)
     }
     uint8_t mask = (uint8_t)(1u << s_i2c_ch);
     i2c_master_transmit(s_mux, &mask, 1, I2C_TIMEOUT_MS);
-    vTaskDelay(pdMS_TO_TICKS(2));
+    vTaskDelay(WAIT_MIN_TICKS(2));
 }
 
 static esp_err_t i2c_tx(i2c_master_dev_handle_t dev, const uint8_t *data, size_t len)
@@ -221,7 +231,7 @@ static esp_err_t mux_select(int channel)
         err = i2c_tx(s_mux, &mask, 1);
     }
     /* Analog switch needs a moment before the downstream device is addressed. */
-    vTaskDelay(pdMS_TO_TICKS(2));
+    vTaskDelay(WAIT_MIN_TICKS(2));
     return err;
 }
 
@@ -248,10 +258,10 @@ static void sht3x_recover(i2c_master_dev_handle_t dev)
     const uint8_t rst[] = {0x30, 0xA2};
     s_i2c_quiet = true;
     i2c_tx(dev, brk, sizeof(brk));
-    vTaskDelay(pdMS_TO_TICKS(1));
+    vTaskDelay(WAIT_MIN_TICKS(1));
     i2c_tx(dev, rst, sizeof(rst));
     s_i2c_quiet = false;
-    vTaskDelay(pdMS_TO_TICKS(2));
+    vTaskDelay(WAIT_MIN_TICKS(2));
 }
 
 static void sht4x_recover(i2c_master_dev_handle_t dev)
@@ -260,7 +270,7 @@ static void sht4x_recover(i2c_master_dev_handle_t dev)
     s_i2c_quiet = true;
     i2c_tx(dev, &rst, 1);
     s_i2c_quiet = false;
-    vTaskDelay(pdMS_TO_TICKS(2));
+    vTaskDelay(WAIT_MIN_TICKS(2));
 }
 
 static void sht4x_read_serial(i2c_master_dev_handle_t dev, char *serial)
@@ -271,7 +281,7 @@ static void sht4x_read_serial(i2c_master_dev_handle_t dev, char *serial)
     if (i2c_tx(dev, &cmd, 1) != ESP_OK) {
         return;
     }
-    vTaskDelay(pdMS_TO_TICKS(3));
+    vTaskDelay(WAIT_MIN_TICKS(3));
     if (i2c_rx(dev, raw, sizeof(raw)) == ESP_OK && crc_ok(raw)) {
         snprintf(serial, 24, "%02X%02X%02X%02X", raw[0], raw[1], raw[3], raw[4]);
     }
@@ -298,10 +308,11 @@ static esp_err_t read_sht4x(i2c_master_dev_handle_t dev, float *temp, float *hum
         return err;
     }
 
-    vTaskDelay(pdMS_TO_TICKS(15));
+    /* 0xFD takes up to 8.3 ms: wait 9 ms at least. */
+    vTaskDelay(WAIT_MIN_TICKS(9));
     err = i2c_rx(dev, raw, sizeof(raw));
     if (err != ESP_OK) {
-        vTaskDelay(pdMS_TO_TICKS(5));
+        vTaskDelay(WAIT_MIN_TICKS(5));
         i2c_ctx(s_i2c_ch, s_i2c_addr, "SHT4x measure retry");
         err = i2c_rx(dev, raw, sizeof(raw));
     }
@@ -334,7 +345,7 @@ static esp_err_t read_sht3x(i2c_master_dev_handle_t dev, float *temp, float *hum
     esp_err_t err = i2c_tx(dev, cmd, sizeof(cmd));
     if (err == ESP_OK) {
         /* SHT35 high-repeatability conversion is 12.5 ms typ / 15.5 ms max. */
-        vTaskDelay(pdMS_TO_TICKS(20));
+        vTaskDelay(WAIT_MIN_TICKS(16));
         err = i2c_rx(dev, raw, sizeof(raw));
     }
     if (err != ESP_OK || !crc_ok(raw)) {
@@ -357,7 +368,7 @@ static esp_err_t read_sht2x(i2c_master_dev_handle_t dev, float *temp, float *hum
     uint8_t cmd = 0xF3;
     uint8_t raw[3];
     esp_err_t err = i2c_tx(dev, &cmd, 1);
-    vTaskDelay(pdMS_TO_TICKS(90));
+    vTaskDelay(WAIT_MIN_TICKS(90));
     if (err == ESP_OK) {
         err = i2c_rx(dev, raw, sizeof(raw));
     }
@@ -366,7 +377,7 @@ static esp_err_t read_sht2x(i2c_master_dev_handle_t dev, float *temp, float *hum
         *temp = -46.85f + 175.72f * t_raw / 65536.0f;
         cmd = 0xF5;
         err = i2c_tx(dev, &cmd, 1);
-        vTaskDelay(pdMS_TO_TICKS(30));
+        vTaskDelay(WAIT_MIN_TICKS(30));
     }
     if (err == ESP_OK) {
         err = i2c_rx(dev, raw, sizeof(raw));

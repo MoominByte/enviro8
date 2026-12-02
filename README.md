@@ -109,6 +109,8 @@ idf.py build
 idf.py -p COM5 flash monitor
 ```
 
+The FreeRTOS tick is 1000 Hz (`sdkconfig.defaults`), so sensor waits end within 1 ms of the time asked. A build tree whose `sdkconfig` predates this keeps its old tick rate: delete `sdkconfig` so the defaults are reapplied (the build warns when the tick is not 1000 Hz).
+
 The component manifest requires ESP-IDF 5.5 or later and the source uses the current `i2c_master` APIs, so it can also be compiled with 5.5 for transition testing.
 
 ### OTA updates
