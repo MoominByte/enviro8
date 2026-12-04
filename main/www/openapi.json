@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Enviro8 API",
-    "version": "1.2.8",
+    "version": "1.2.9",
     "description": "API REST JSON de la passerelle Enviro8 (XIAO ESP32-C6).\n\n**Unités**\n- Température et offsets : °C\n- Humidité et offsets : %RH\n- `lastReadMs` : millisecondes monotones depuis le démarrage\n\n**Canaux**\nCH1–CH8 correspondent aux ports 0–7 du TCA9548A.\n\n**Réseau**\nLe mot de passe Wi-Fi est en écriture seule : il n’est jamais renvoyé. Un changement réseau est enregistré tout de suite mais s’applique après reboot.\n\n**Utilisation**\nLes lectures sont mises en cache par la tâche de polling (~1 s). Température et humidité (brutes et corrigées) sont une moyenne glissante sur 10 s, remise à zéro après une erreur ou une redétection. `GET` ne déclenche pas une mesure I²C. `POST /api/v1/sensors/detect` force une redétection au cycle suivant.\n\n**Connexions**\nL’appareil accepte 8 connexions HTTP au total ; au-delà, il ferme celle dont la dernière requête est la plus ancienne. Chaque appareil client (adresse IP) garde jusqu’à 2 connexions réutilisables (keep-alive). Sur une 3e connexion ou plus, une réponse JSON ferme la connexion (`Connection: close`) ; les pages HTML et les réponses d’erreur ne sont pas concernées."
   },
   "servers": [
@@ -392,7 +392,19 @@
           "clientSockets": { "type": "integer", "description": "Connexions ouvertes par l’appareil qui fait cette requête, elle comprise" },
           "closedReplies": { "type": "integer", "description": "Réponses après lesquelles la connexion a été fermée (réponse JSON sur la 3e connexion ou plus d’un appareil)" },
           "freeHeap": { "type": "integer", "description": "Mémoire libre, octets" },
-          "minFreeHeap": { "type": "integer", "description": "Plus bas niveau de mémoire libre depuis le démarrage, octets" }
+          "minFreeHeap": { "type": "integer", "description": "Plus bas niveau de mémoire libre depuis le démarrage, octets" },
+          "minFreeHeapLogTime": { "type": "integer", "description": "Quand ce plus bas niveau a été atteint (à 100 ms près) : temps du journal en ms, le nombre entre parenthèses des lignes de `/api/v1/logs`. Le journal note aussi les baisses de mémoire : `heap: new low` (32 Ko sous le niveau plein, puis chaque nouveau creux 8 Ko plus bas), `heap: back to full`, et `heap: alloc failed` pour une allocation refusée." },
+          "previousRun": { "$ref": "#/components/schemas/PreviousRun" }
+        }
+      },
+      "PreviousRun": {
+        "type": "object",
+        "nullable": true,
+        "description": "Valeurs de mémoire de l’exécution précédente, gardées en mémoire LP : elles survivent à un plantage, un watchdog ou un redémarrage logiciel, pas à une coupure de courant. null sinon.",
+        "properties": {
+          "freeHeap": { "type": "integer", "description": "Mémoire libre au dernier contrôle (toutes les 100 ms) avant le redémarrage, octets" },
+          "minFreeHeap": { "type": "integer", "description": "Plus bas niveau de mémoire libre de cette exécution, octets" },
+          "minFreeHeapLogTime": { "type": "integer", "description": "Temps du journal de ce plus bas niveau dans cette exécution, ms" }
         }
       },
       "AccessPoint": {
