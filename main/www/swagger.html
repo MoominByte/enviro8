@@ -219,11 +219,14 @@
             return ref ? ref.split('/').pop() : '';
         }
 
-        function typeLabel(schema) {
+        function typeLabel(schema, spec) {
             if (!schema) return '';
-            if (schema.$ref) return `<code>${schemaName(schema.$ref)}</code>`;
+            if (schema.$ref) {
+                const target = spec && spec.components.schemas[schemaName(schema.$ref)];
+                return `<code>${schemaName(schema.$ref)}</code>${target && target.nullable ? '?' : ''}`;
+            }
             let label = schema.type || '';
-            if (schema.type === 'array' && schema.items) label = `array de ${typeLabel(schema.items)}`;
+            if (schema.type === 'array' && schema.items) label = `array de ${typeLabel(schema.items, spec)}`;
             if (schema.nullable) label += '?';
             if (schema.minimum !== undefined && schema.maximum !== undefined) {
                 label += ` (${schema.minimum}–${schema.maximum})`;
@@ -270,7 +273,7 @@
                 <tr>
                     <td><code>${param.name}</code> ${param.required ? '*' : ''}</td>
                     <td>${param.in}</td>
-                    <td>${typeLabel(param.schema)}</td>
+                    <td>${typeLabel(param.schema, null)}</td>
                     <td>${[param.description ? inlineMarkdown(param.description) : '', schemaNotes(param.schema && { enum: param.schema.enum, example: param.schema.example })].filter(Boolean).join('<br>')}</td>
                 </tr>
             `).join('');
@@ -320,14 +323,17 @@
             const props = schemaProperties(schema, spec);
             if (!props) {
                 const notes = schemaNotes(schema);
-                return `<div class="schema"><strong>${name}</strong><p class="muted">${typeLabel(schema)}</p>${notes ? `<p>${notes}</p>` : ''}</div>`;
+                return `<div class="schema"><strong>${name}</strong><p class="muted">${typeLabel(schema, spec)}</p>${notes ? `<p>${notes}</p>` : ''}</div>`;
             }
             const rows = Object.entries(props).map(([key, value]) => {
-                return `<tr><td><code>${key}</code></td><td>${typeLabel(value)}</td><td>${schemaNotes(value)}</td></tr>`;
+                return `<tr><td><code>${key}</code></td><td>${typeLabel(value, spec)}</td><td>${schemaNotes(value)}</td></tr>`;
             }).join('');
+            const about = [schema.nullable ? 'Peut être <code>null</code>.' : '', schema.description ? inlineMarkdown(schema.description) : '']
+                .filter(Boolean).join(' ');
             return `
                 <div class="schema">
                     <strong>${name}</strong>
+                    ${about ? `<p class="muted">${about}</p>` : ''}
                     <table><thead><tr><th>Champ</th><th>Type</th><th>Description</th></tr></thead><tbody>${rows}</tbody></table>
                 </div>
             `;

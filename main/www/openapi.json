@@ -112,6 +112,41 @@
         }
       }
     },
+    "/api/v1/debug": {
+      "get": {
+        "tags": ["Status"],
+        "summary": "Diagnostic I2C",
+        "description": "Bus I2C (fréquence, broches, multiplexeur), lecture de chaque canal, et les 32 derniers événements d’erreur I2C (écriture ou lecture refusée, CRC faux, multiplexeur absent), les plus récents d’abord. Page web : `/debug`.",
+        "operationId": "getDebug",
+        "responses": {
+          "200": {
+            "description": "Diagnostic",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Debug" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/debug/clear": {
+      "post": {
+        "tags": ["Status"],
+        "summary": "Effacer les événements I2C",
+        "operationId": "clearDebug",
+        "responses": {
+          "200": {
+            "description": "Effacé",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OkResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/logs": {
       "get": {
         "tags": ["Status"],
@@ -364,6 +399,7 @@
           "humidity": { "type": "number", "nullable": true, "description": "%RH après offset" },
           "lastReadMs": { "type": "integer", "description": "Horloge monotone depuis le boot, 0 si jamais lu." },
           "errorCount": { "type": "integer" },
+          "lastError": { "type": "string", "nullable": true, "description": "Dernière erreur de lecture, null si aucune." },
           "sampleCount": { "type": "integer" }
         }
       },
@@ -393,14 +429,45 @@
           "closedReplies": { "type": "integer", "description": "Réponses après lesquelles la connexion a été fermée (réponse JSON sur la 3e connexion ou plus d’un appareil)" },
           "freeHeap": { "type": "integer", "description": "Mémoire libre, octets" },
           "minFreeHeap": { "type": "integer", "description": "Plus bas niveau de mémoire libre depuis le démarrage, octets" },
-          "minFreeHeapLogTime": { "type": "integer", "description": "Quand ce plus bas niveau a été atteint (à 100 ms près) : temps du journal en ms, le nombre entre parenthèses des lignes de `/api/v1/logs`. Le journal note aussi les baisses de mémoire : `heap: new low` (32 Ko sous le niveau plein, puis chaque nouveau creux 8 Ko plus bas), `heap: back to full`, et `heap: alloc failed` pour une allocation refusée." },
+          "minFreeHeapLogTime": { "type": "integer", "description": "Quand ce plus bas niveau a été atteint (à 100 ms près ; un plus bas atteint pendant le démarrage porte le temps de la fin du démarrage) : temps du journal en ms, le nombre entre parenthèses des lignes de `/api/v1/logs`. Le journal note aussi les baisses de mémoire : `heap: cycle open` (32 Ko sous le niveau plein, le plus haut des 10 dernières s), `heap: new low` (chaque creux 8 Ko plus bas que le précédent noté), `heap: back to full` (revenu à 8 Ko du niveau plein ; une baisse durable de plus de 8 Ko garde le cycle ouvert), et `heap: alloc failed` pour une allocation refusée (taille, tâche ; les suivantes de même taille et même tâche sont comptées, une ligne par 10 s)." },
           "previousRun": { "$ref": "#/components/schemas/PreviousRun" }
+        }
+      },
+      "Debug": {
+        "type": "object",
+        "properties": {
+          "firmwareVersion": { "type": "string" },
+          "uptimeSeconds": { "type": "integer" },
+          "uptimeMs": { "type": "integer" },
+          "i2c": {
+            "type": "object",
+            "properties": {
+              "freqHz": { "type": "integer" },
+              "sda": { "type": "integer", "description": "GPIO" },
+              "scl": { "type": "integer", "description": "GPIO" },
+              "muxAddress": { "type": "string", "example": "0x70" },
+              "muxPresent": { "type": "boolean" }
+            }
+          },
+          "channels": { "type": "array", "items": { "$ref": "#/components/schemas/SensorReading" } },
+          "events": { "type": "array", "items": { "$ref": "#/components/schemas/I2cEvent" } }
+        }
+      },
+      "I2cEvent": {
+        "type": "object",
+        "properties": {
+          "timeMs": { "type": "integer", "description": "Horloge monotone depuis le boot" },
+          "channel": { "type": "integer", "description": "Canal 1–8, 0 pour le multiplexeur" },
+          "addr": { "type": "integer", "description": "Adresse I2C" },
+          "dir": { "type": "string", "description": "write, read, crc ou probe" },
+          "op": { "type": "string", "description": "Opération en cours" },
+          "error": { "type": "string", "description": "Nom de l’erreur ESP-IDF, ou not found pour le multiplexeur" }
         }
       },
       "PreviousRun": {
         "type": "object",
         "nullable": true,
-        "description": "Valeurs de mémoire de l’exécution précédente, gardées en mémoire LP : elles survivent à un plantage, un watchdog ou un redémarrage logiciel, pas à une coupure de courant. null sinon.",
+        "description": "Valeurs de mémoire de l’exécution précédente, gardées en mémoire LP : présentes après tout redémarrage sauf une mise sous tension (plantage, watchdog, redémarrage logiciel, baisse de tension…). null après une mise sous tension ou une mise à jour depuis un firmware qui ne les gardait pas.",
         "properties": {
           "freeHeap": { "type": "integer", "description": "Mémoire libre au dernier contrôle (toutes les 100 ms) avant le redémarrage, octets" },
           "minFreeHeap": { "type": "integer", "description": "Plus bas niveau de mémoire libre de cette exécution, octets" },

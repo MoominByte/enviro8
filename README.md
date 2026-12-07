@@ -93,7 +93,9 @@ A capture on the office unit showed Node-RED's HTTP request node (default settin
 | Up to 2 from one device (IP address) | kept and reusable (keep-alive) |
 | A 3rd or more from one device | a JSON reply closes that connection (`Connection: close`); HTML pages and error replies are not affected |
 
-`/api/v1/status` reports `openSockets` (all clients), `clientSockets` (the requesting device), `closedReplies`, `freeHeap` and `minFreeHeap`.
+`/api/v1/status` reports `openSockets` (all clients), `clientSockets` (the requesting device), `closedReplies`, `freeHeap`, `minFreeHeap` with `minFreeHeapLogTime` (when it was reached, on the log's clock: the number in `W (69335887) ...`), and `previousRun` (the previous run's last `freeHeap`, its `minFreeHeap` and `minFreeHeapLogTime`, kept through every restart except a power-on; `null` otherwise).
+
+The log (`/api/v1/logs`) also follows the free heap every 100 ms: `heap: cycle open` when it falls 32 KB below full (the highest level of the last 10 s), `heap: new low` for each bottom 8 KB below the last one logged (written when it stops falling), `heap: back to full` when it is back within 8 KB of full (a lasting drop of more than 8 KB keeps the cycle open), and `heap: alloc failed` for a failed allocation (size, task, free heap, largest block; more of the same size and task are counted, one line per 10 s).
 
 `resetReason` gives the cause of the last start (`power-on`, `software` for reboot/OTA, `panic` or a `*-watchdog` for a crash, `brownout`, `usb`...).
 
@@ -101,7 +103,7 @@ For the Wi-Fi link it reports `wifiRssi`, `wifiBssid` and `wifiChannel` of the a
 
 ## Build and flash
 
-Install ESP-IDF 6.x, activate its environment, then:
+Install ESP-IDF 5.5 (the firmware is built and tested with 5.5.5), activate its environment, then:
 
 ```sh
 idf.py set-target esp32c6
@@ -111,7 +113,7 @@ idf.py -p COM5 flash monitor
 
 The FreeRTOS tick is 1000 Hz (`sdkconfig.defaults`), so sensor waits end within 1 ms of the time asked. A build tree whose `sdkconfig` predates this keeps its old tick rate: delete `sdkconfig` so the defaults are reapplied (the build warns when the tick is not 1000 Hz).
 
-The component manifest requires ESP-IDF 5.5 or later and the source uses the current `i2c_master` APIs, so it can also be compiled with 5.5 for transition testing.
+The component manifest requires ESP-IDF 5.5 or later. ESP-IDF 6.x no longer ships the `json` component this firmware uses: building with 6.x needs `espressif/cjson` instead.
 
 ### OTA updates
 

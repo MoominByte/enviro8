@@ -16,7 +16,12 @@
 #define HEAP_STEP_BYTES      (8 * 1024)  /* a new low must be this far below the last one logged */
 #define HEAP_BACK_BYTES      (8 * 1024)  /* back within this of full closes the cycle */
 
-#define HEAP_KEEP_MAGIC      0x48454150u /* "HEAP" */
+#define FAIL_KINDS     4     /* failure kinds (same size, same task) followed at once */
+#define FAIL_REPORT_MS 10000 /* counts of a kind, and of "other": at most one line per 10 s */
+#define FAIL_NEW_MAX   4     /* lines for new kinds per FAIL_REPORT_MS */
+#define FAIL_FORGET_MS 60000 /* a kind with no failure for this long is new again */
+
+#define HEAP_KEEP_MAGIC 0x48454150u /* "HEAP" */
 
 static const char *TAG = "heap";
 
@@ -34,19 +39,41 @@ static heap_watch_run_t s_prev_run;
 static bool s_has_prev_run;
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE s_window_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_min_free;
 static uint32_t s_at_ms;
 
+/* Failures of one kind since the last check. Filled by the failed-alloc hook. */
 typedef struct {
-    uint32_t count; /* failures since the last line */
+    uint32_t count;
     uint32_t size;
     uint32_t free;
     uint32_t largest;
     uint32_t at_ms;
     char task[configMAX_TASK_NAME_LEN];
-} heap_alloc_fail_t;
+} heap_fail_t;
 
-static heap_alloc_fail_t s_fail;
+static heap_fail_t s_fail[FAIL_KINDS];
+static uint32_t s_fail_other; /* failures that found no free slot */
+
+/* A kind already logged: more of it is only counted. heap_watch_task only. */
+typedef struct {
+    bool used;
+    uint32_t size;
+    char task[configMAX_TASK_NAME_LEN];
+    uint32_t pending; /* failures not written yet */
+    uint32_t seen_ms;
+    uint32_t line_ms;
+} heap_fail_kind_t;
+
+typedef struct {
+    heap_fail_kind_t kind[FAIL_KINDS];
+    uint32_t other;
+    uint32_t window_ms;
+    int new_lines;
+} heap_fail_log_t;
+
+static heap_fail_log_t s_fail_log;
 
 typedef struct {
     uint32_t level[HEAP_FULL_SAMPLES];
@@ -65,42 +92,185 @@ typedef struct {
 
 static heap_cycle_t s_cycle;
 
+static int find_fail(size_t size, const char *task)
+{
+    for (int i = 0; i < FAIL_KINDS; i++) {
+        if (s_fail[i].count && s_fail[i].size == size && strncmp(s_fail[i].task, task, sizeof(s_fail[i].task)) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int find_free_fail(void)
+{
+    for (int i = 0; i < FAIL_KINDS; i++) {
+        if (s_fail[i].count == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* Counts a failure of a kind already recorded, or one with no slot left. False: a new kind. */
+static bool count_known_fail(size_t size, const char *task)
+{
+    bool counted = true;
+    portENTER_CRITICAL_SAFE(&s_mux);
+    const int i = find_fail(size, task);
+    if (i >= 0) {
+        s_fail[i].count++;
+    } else if (find_free_fail() < 0) {
+        s_fail_other++;
+    } else {
+        counted = false;
+    }
+    portEXIT_CRITICAL_SAFE(&s_mux);
+    return counted;
+}
+
 /*
  * Runs in the task whose allocation failed, which may have a small stack:
- * only record, heap_watch_task writes the line.
+ * only record, heap_watch_task writes the lines. The largest-block query
+ * walks the heap with interrupts masked, so it runs once per new kind and
+ * check, not for every failure.
  */
 static void alloc_failed(size_t size, uint32_t caps, const char *function_name)
 {
     (void)function_name; /* the heap_caps function, not the caller */
+    const char *task = xPortInIsrContext() ? "isr" : pcTaskGetName(NULL);
+    if (count_known_fail(size, task)) {
+        return;
+    }
     const uint32_t free_now = heap_caps_get_free_size(caps);
     const uint32_t largest = heap_caps_get_largest_free_block(caps);
-    const char *task = xPortInIsrContext() ? "isr" : pcTaskGetName(NULL);
 
     portENTER_CRITICAL_SAFE(&s_mux);
-    if (s_fail.count == 0) {
-        s_fail.size = size;
-        s_fail.free = free_now;
-        s_fail.largest = largest;
-        s_fail.at_ms = esp_log_timestamp();
-        strlcpy(s_fail.task, task, sizeof(s_fail.task));
+    int i = find_fail(size, task);
+    if (i >= 0) {
+        s_fail[i].count++;
+    } else if ((i = find_free_fail()) >= 0) {
+        s_fail[i].count = 1;
+        s_fail[i].size = size;
+        s_fail[i].free = free_now;
+        s_fail[i].largest = largest;
+        s_fail[i].at_ms = esp_log_timestamp();
+        strlcpy(s_fail[i].task, task, sizeof(s_fail[i].task));
+    } else {
+        s_fail_other++;
     }
-    s_fail.count++;
     portEXIT_CRITICAL_SAFE(&s_mux);
 }
 
-static void log_alloc_failures(void)
+static heap_fail_kind_t *find_kind(heap_fail_log_t *g, const heap_fail_t *f)
 {
-    heap_alloc_fail_t f;
-    portENTER_CRITICAL(&s_mux);
-    f = s_fail;
-    s_fail.count = 0;
-    portEXIT_CRITICAL(&s_mux);
-    if (f.count == 0) {
+    for (int i = 0; i < FAIL_KINDS; i++) {
+        heap_fail_kind_t *k = &g->kind[i];
+        if (k->used && k->size == f->size && strncmp(k->task, f->task, sizeof(k->task)) == 0) {
+            return k;
+        }
+    }
+    return NULL;
+}
+
+static void flush_kind(heap_fail_kind_t *k, uint32_t now_ms)
+{
+    if (k->pending) {
+        ESP_LOGE(TAG, "alloc failed x%lu more: %lu bytes in task %s", (unsigned long)k->pending,
+                 (unsigned long)k->size, k->task);
+        k->pending = 0;
+    }
+    k->line_ms = now_ms;
+}
+
+/* A free slot, else the kind quiet longest (its count is written first). */
+static heap_fail_kind_t *take_kind_slot(heap_fail_log_t *g, uint32_t now_ms)
+{
+    heap_fail_kind_t *oldest = &g->kind[0];
+    for (int i = 0; i < FAIL_KINDS; i++) {
+        if (!g->kind[i].used) {
+            return &g->kind[i];
+        }
+        if (now_ms - g->kind[i].seen_ms > now_ms - oldest->seen_ms) {
+            oldest = &g->kind[i];
+        }
+    }
+    flush_kind(oldest, now_ms);
+    return oldest;
+}
+
+static void log_new_kind(heap_fail_log_t *g, const heap_fail_t *f, uint32_t now_ms)
+{
+    if (g->new_lines >= FAIL_NEW_MAX) {
+        g->other += f->count;
         return;
     }
-    ESP_LOGE(TAG, "alloc failed at %lu: %lu bytes in task %s, free %lu, largest block %lu (%lu failures)",
-             (unsigned long)f.at_ms, (unsigned long)f.size, f.task, (unsigned long)f.free,
-             (unsigned long)f.largest, (unsigned long)f.count);
+    ESP_LOGE(TAG, "alloc failed at %lu: %lu bytes in task %s, free %lu, largest block %lu",
+             (unsigned long)f->at_ms, (unsigned long)f->size, f->task, (unsigned long)f->free,
+             (unsigned long)f->largest);
+    g->new_lines++;
+    heap_fail_kind_t *k = take_kind_slot(g, now_ms);
+    k->used = true;
+    k->size = f->size;
+    strlcpy(k->task, f->task, sizeof(k->task));
+    k->pending = f->count - 1;
+    k->seen_ms = now_ms;
+    k->line_ms = now_ms;
+}
+
+static void report_kinds(heap_fail_log_t *g, uint32_t now_ms)
+{
+    for (int i = 0; i < FAIL_KINDS; i++) {
+        heap_fail_kind_t *k = &g->kind[i];
+        if (k->used && k->pending && now_ms - k->line_ms >= FAIL_REPORT_MS) {
+            flush_kind(k, now_ms);
+        }
+        if (k->used && !k->pending && now_ms - k->seen_ms >= FAIL_FORGET_MS) {
+            k->used = false;
+        }
+    }
+    if (now_ms - g->window_ms < FAIL_REPORT_MS) {
+        return;
+    }
+    if (g->other) {
+        ESP_LOGE(TAG, "alloc failed x%lu of other kinds (not shown)", (unsigned long)g->other);
+        g->other = 0;
+    }
+    g->new_lines = 0;
+    g->window_ms = now_ms;
+}
+
+/*
+ * First failure of a kind (same size, same task): a line at once. More of
+ * that kind: counted, one line per FAIL_REPORT_MS. At most FAIL_NEW_MAX new
+ * kinds per FAIL_REPORT_MS; the rest are counted as "other kinds".
+ */
+static void log_alloc_failures(uint32_t now_ms)
+{
+    heap_fail_t f[FAIL_KINDS];
+    uint32_t other;
+    portENTER_CRITICAL(&s_mux);
+    memcpy(f, s_fail, sizeof(f));
+    other = s_fail_other;
+    memset(s_fail, 0, sizeof(s_fail));
+    s_fail_other = 0;
+    portEXIT_CRITICAL(&s_mux);
+
+    heap_fail_log_t *g = &s_fail_log;
+    g->other += other;
+    for (int i = 0; i < FAIL_KINDS; i++) {
+        if (f[i].count == 0) {
+            continue;
+        }
+        heap_fail_kind_t *k = find_kind(g, &f[i]);
+        if (k) {
+            k->pending += f[i].count;
+            k->seen_ms = now_ms;
+        } else {
+            log_new_kind(g, &f[i], now_ms);
+        }
+    }
+    report_kinds(g, now_ms);
 }
 
 /*
@@ -109,8 +279,11 @@ static void log_alloc_failures(void)
  */
 static uint32_t take_window_low(void)
 {
+    /* One critical section: a dip between the read and the reset would be lost. */
+    portENTER_CRITICAL(&s_window_mux);
     const uint32_t low = esp_get_minimum_free_heap_size();
     heap_caps_monitor_local_minimum_free_size_start();
+    portEXIT_CRITICAL(&s_window_mux);
     return low;
 }
 
@@ -174,8 +347,12 @@ static void follow_cycle(heap_cycle_t *c, uint32_t low, uint32_t free_now, uint3
         c->open = true;
         c->lowest = low;
         c->start_ms = now_ms;
-        c->has_logged = false;
+        c->has_logged = true; /* the open line is the first low logged */
+        c->logged = low;
         c->has_bottom = false;
+        /* At once: a fall cut short by a crash still leaves a line. */
+        ESP_LOGW(TAG, "cycle open at %lu: %lu free (-%lu from full)", (unsigned long)now_ms, (unsigned long)low,
+                 (unsigned long)(c->full - low));
     }
     if (low < c->lowest) {
         c->lowest = low;
@@ -232,7 +409,7 @@ static void heap_watch_task(void *arg)
         const uint32_t now_ms = esp_log_timestamp();
         record_low(low, now_ms);
         follow_cycle(&s_cycle, low, free_now, now_ms);
-        log_alloc_failures();
+        log_alloc_failures(now_ms);
         keep_values(free_now);
     }
 }
@@ -242,10 +419,19 @@ void heap_watch_start(void)
     load_previous_run();
     s_min_free = esp_get_minimum_free_heap_size();
     s_at_ms = esp_log_timestamp();
+    s_fail_log.window_ms = s_at_ms;
     keep_values(esp_get_free_heap_size());
     heap_caps_register_failed_alloc_callback(alloc_failed);
+}
+
+void heap_watch_run(void)
+{
+    /* Lows of the start-up since heap_watch_start(), stamped now. */
+    record_low(esp_get_minimum_free_heap_size(), esp_log_timestamp());
     heap_caps_monitor_local_minimum_free_size_start();
-    xTaskCreate(heap_watch_task, "heap_watch", 3072, NULL, 1, NULL);
+    if (xTaskCreate(heap_watch_task, "heap_watch", 3072, NULL, 1, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "heap_watch task not created: minFreeHeap stays at %lu", (unsigned long)s_min_free);
+    }
 }
 
 void heap_watch_get(uint32_t *min_free, uint32_t *at_ms)
