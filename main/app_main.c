@@ -1,4 +1,5 @@
 #include "app_config.h"
+#include "heap_watch.h"
 #include "log_buffer.h"
 #include "network.h"
 #include "ota.h"
@@ -47,11 +48,13 @@ static void button_task(void *arg)
 void app_main(void)
 {
     log_buffer_init();
+    heap_watch_start(); /* first: previousRun is kept even if a later init crashes */
     ESP_ERROR_CHECK(app_config_init());
     ESP_ERROR_CHECK(network_init());
     ESP_ERROR_CHECK(sensor_manager_init());
     ESP_ERROR_CHECK(web_server_start());
     ESP_ERROR_CHECK(ota_init());
     xTaskCreate(button_task, "factory_button", 2048, NULL, 4, NULL);
+    heap_watch_run();
     ESP_LOGI(TAG, "Enviro8 %s ready", APP_VERSION);
 }

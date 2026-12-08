@@ -219,14 +219,62 @@
             return ref ? ref.split('/').pop() : '';
         }
 
+        function typeLabel(schema, spec) {
+            if (!schema) return '';
+            if (schema.$ref) {
+                const target = spec && spec.components.schemas[schemaName(schema.$ref)];
+                return `<code>${schemaName(schema.$ref)}</code>${target && target.nullable ? '?' : ''}`;
+            }
+            let label = schema.type || '';
+            if (schema.type === 'array' && schema.items) label = `array de ${typeLabel(schema.items, spec)}`;
+            if (schema.nullable) label += '?';
+            if (schema.minimum !== undefined && schema.maximum !== undefined) {
+                label += ` (${schema.minimum}–${schema.maximum})`;
+            } else if (schema.minimum !== undefined) {
+                label += ` (≥ ${schema.minimum})`;
+            } else if (schema.maximum !== undefined) {
+                label += ` (≤ ${schema.maximum})`;
+            }
+            if (schema.writeOnly) label += ', écriture seule';
+            return label;
+        }
+
+        function schemaNotes(schema) {
+            if (!schema) return '';
+            const notes = [];
+            if (schema.description) notes.push(inlineMarkdown(schema.description));
+            if (schema.enum) {
+                notes.push('Valeurs : ' + schema.enum.map((value) => `<code>${escapeHtml(value)}</code>`).join(', '));
+            }
+            if (schema.example !== undefined) {
+                notes.push(`Exemple : <code>${escapeHtml(JSON.stringify(schema.example))}</code>`);
+            }
+            return notes.join('<br>');
+        }
+
+        function schemaProperties(schema, spec, seen = new Set()) {
+            if (!schema) return null;
+            if (schema.$ref) {
+                const name = schemaName(schema.$ref);
+                if (seen.has(name)) return null;
+                seen.add(name);
+                return schemaProperties(spec.components.schemas[name], spec, seen);
+            }
+            if (schema.allOf) {
+                const parts = schema.allOf.map((part) => schemaProperties(part, spec, seen)).filter(Boolean);
+                return parts.length ? Object.assign({}, ...parts) : null;
+            }
+            return schema.properties || null;
+        }
+
         function renderParams(params) {
             if (!params || !params.length) return '';
             const rows = params.map((param) => `
                 <tr>
                     <td><code>${param.name}</code> ${param.required ? '*' : ''}</td>
                     <td>${param.in}</td>
-                    <td>${param.schema ? param.schema.type || '' : ''}</td>
-                    <td>${param.description || ''}</td>
+                    <td>${typeLabel(param.schema, null)}</td>
+                    <td>${[param.description ? inlineMarkdown(param.description) : '', schemaNotes(param.schema && { enum: param.schema.enum, example: param.schema.example })].filter(Boolean).join('<br>')}</td>
                 </tr>
             `).join('');
             return `<table><thead><tr><th>Nom</th><th>Dans</th><th>Type</th><th>Description</th></tr></thead><tbody>${rows}</tbody></table>`;
@@ -271,18 +319,21 @@
             `;
         }
 
-        function renderSchema(name, schema) {
-            const props = schema.properties || (schema.allOf && schema.allOf.find((part) => part.properties) || {}).properties;
+        function renderSchema(name, schema, spec) {
+            const props = schemaProperties(schema, spec);
             if (!props) {
-                return `<div class="schema"><strong>${name}</strong><p class="muted">${schema.type || ''}</p></div>`;
+                const notes = schemaNotes(schema);
+                return `<div class="schema"><strong>${name}</strong><p class="muted">${typeLabel(schema, spec)}</p>${notes ? `<p>${notes}</p>` : ''}</div>`;
             }
             const rows = Object.entries(props).map(([key, value]) => {
-                const type = value.$ref ? schemaName(value.$ref) : (value.type || '') + (value.nullable ? '?' : '');
-                return `<tr><td><code>${key}</code></td><td>${type}</td><td>${value.description || ''}</td></tr>`;
+                return `<tr><td><code>${key}</code></td><td>${typeLabel(value, spec)}</td><td>${schemaNotes(value)}</td></tr>`;
             }).join('');
+            const about = [schema.nullable ? 'Peut être <code>null</code>.' : '', schema.description ? inlineMarkdown(schema.description) : '']
+                .filter(Boolean).join(' ');
             return `
                 <div class="schema">
                     <strong>${name}</strong>
+                    ${about ? `<p class="muted">${about}</p>` : ''}
                     <table><thead><tr><th>Champ</th><th>Type</th><th>Description</th></tr></thead><tbody>${rows}</tbody></table>
                 </div>
             `;
@@ -335,7 +386,7 @@
                     .join('');
 
                 $('schemas').innerHTML = Object.entries(spec.components.schemas)
-                    .map(([name, schema]) => renderSchema(name, schema))
+                    .map(([name, schema]) => renderSchema(name, schema, spec))
                     .join('');
 
                 document.querySelectorAll('[data-try]').forEach((button) => {

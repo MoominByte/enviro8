@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
+#include "heap_watch.h"
 #include "log_buffer.h"
 #include "network.h"
 #include "ota.h"
@@ -310,7 +311,20 @@ static esp_err_t status_get(httpd_req_t *req)
     cJSON_AddNumberToObject(json, "clientSockets", client_sockets(req));
     cJSON_AddNumberToObject(json, "closedReplies", s_closed_replies);
     cJSON_AddNumberToObject(json, "freeHeap", esp_get_free_heap_size());
-    cJSON_AddNumberToObject(json, "minFreeHeap", esp_get_minimum_free_heap_size());
+    uint32_t min_free;
+    uint32_t min_free_at_ms;
+    heap_watch_get(&min_free, &min_free_at_ms);
+    cJSON_AddNumberToObject(json, "minFreeHeap", min_free);
+    cJSON_AddNumberToObject(json, "minFreeHeapLogTime", min_free_at_ms);
+    heap_watch_run_t prev;
+    if (heap_watch_previous_run(&prev)) {
+        cJSON *run = cJSON_AddObjectToObject(json, "previousRun");
+        cJSON_AddNumberToObject(run, "freeHeap", prev.free);
+        cJSON_AddNumberToObject(run, "minFreeHeap", prev.min_free);
+        cJSON_AddNumberToObject(run, "minFreeHeapLogTime", prev.min_at_ms);
+    } else {
+        cJSON_AddNullToObject(json, "previousRun");
+    }
     return json_send(req, json);
 }
 
